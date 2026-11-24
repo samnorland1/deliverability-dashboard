@@ -101,12 +101,25 @@ export default function ChatPanel({ tok, days }: { tok: Record<string, string>; 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: next, focusDays: days }),
-        signal: ctrl.signal,
-      });
+      // Retry network failures ("Failed to fetch") a couple of times before showing an error
+      let res: Response | null = null;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          res = await fetch("/api/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ messages: next, focusDays: days }),
+            signal: ctrl.signal,
+          });
+          break;
+        } catch (e) {
+          if ((e as Error).name === "AbortError" || attempt >= 2) {
+            if ((e as Error).name !== "AbortError") throw new Error("Couldn't reach the server. Check your connection and try again.");
+            throw e;
+          }
+          await new Promise(r => setTimeout(r, 1500 * (attempt + 1)));
+        }
+      }
       if (!res.ok || !res.body) {
         const err = await res.json().catch(() => ({ error: res.statusText }));
         throw new Error(err.error ?? "Request failed");
