@@ -34,8 +34,8 @@ export function parsePeriod(v: string | null | undefined): PeriodDays {
 export function getDateWindows(days: PeriodDays = 30): { current: DateWindow; previous: DateWindow } {
   const now = new Date();
 
+  // Current window runs up to today so a sync always includes the latest sends
   const currentEnd = new Date(now);
-  currentEnd.setDate(currentEnd.getDate() - 4); // 3-day buffer so recent campaigns don't skew figures
 
   const currentStart = new Date(currentEnd);
   currentStart.setDate(currentStart.getDate() - (days - 1));
@@ -137,7 +137,10 @@ async function fetchKlaviyoReport(
         statistics: STATISTICS,
         timeframe: {
           start: `${dateWindow.start}T00:00:00+00:00`,
-          end: `${dateWindow.end}T23:59:59+00:00`,
+          // A window ending today stops at "now" (Klaviyo rejects timeframes in the future)
+          end: dateWindow.end === formatDate(new Date())
+            ? new Date().toISOString().replace(/\.\d{3}Z$/, "+00:00")
+            : `${dateWindow.end}T23:59:59+00:00`,
         },
         conversion_metric_id: conversionMetricId,
       },
