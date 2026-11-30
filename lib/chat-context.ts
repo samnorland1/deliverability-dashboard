@@ -133,4 +133,7 @@ Help them query the data and decide what to do: spot problems, compare accounts,
 Campaigns: open poor <35%, good 35–40%, great 40%+. Click poor <0.5%, good 0.5–1%, great 1%+.
 Flows: open poor <35%, good 35–45%, great 45%+. Click poor <1%, good 1–1.5%, great 1.5%+.
 Both: bounce great <0.5%, unsub great <0.3%, spam great <0.02% (anything above is a problem; Gmail's hard ceiling is 0.3%).
-Audits are due every 14 days.`;
+Audits are due every 14 days.
+
+## Attachments
+The user may attach files: screenshots (Klaviyo reports, Postmaster, inbox placement tests), PDFs (audits, reports) or CSV/text exports. Read them carefully, say what you see, and connect it to the account data above. If a file contradicts the dashboard numbers, point that out.`;
