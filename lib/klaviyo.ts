@@ -103,20 +103,16 @@ const STATISTICS = [
   "spam_complaints",
 ];
 
-// Fetch with automatic retry on 429
-async function klaviyoFetch(url: string, options: RequestInit, retries = 3): Promise<Response> {
-  for (let i = 0; i < retries; i++) {
+// Fetch with automatic retry on 429, waiting as long as Klaviyo asks (Retry-After)
+async function klaviyoFetch(url: string, options: RequestInit, retries = 4): Promise<Response> {
+  for (let i = 0; ; i++) {
     const res = await fetch(url, options);
-    if (res.status === 429) {
-      const waitMs = (i + 1) * 3000; // 3s, 6s, 9s
-      console.log(`Klaviyo 429 — waiting ${waitMs}ms before retry ${i + 1}/${retries}`);
-      await sleep(waitMs);
-      continue;
-    }
-    return res;
+    if (res.status !== 429 || i >= retries) return res;
+    const retryAfter = Number(res.headers.get("retry-after"));
+    const waitMs = Math.min(60, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter + 1 : (i + 1) * 5) * 1000;
+    console.log(`Klaviyo 429, waiting ${waitMs}ms before retry ${i + 1}/${retries}`);
+    await sleep(waitMs);
   }
-  // Final attempt
-  return fetch(url, options);
 }
 
 async function fetchKlaviyoReport(
@@ -164,7 +160,7 @@ async function fetchKlaviyoReport(
     if (!res.ok) {
       const text = await res.text();
       console.error(`Klaviyo ${type} report error:`, res.status, text);
-      return null;
+      throw new Error(`Klaviyo ${type} report failed (${res.status})`);
     }
 
     const data = await res.json();
@@ -232,7 +228,7 @@ async function fetchKlaviyoReport(
     return null;
   } catch (err) {
     console.error(`Klaviyo ${type} fetch error:`, err);
-    return null;
+    throw err instanceof Error ? err : new Error(`Klaviyo ${type} fetch failed`);
   }
 }
 
@@ -274,16 +270,8 @@ export async function fetchAllMetricsBothWindows(apiKey: string, days: PeriodDay
 
   const conversionMetricId = await getConversionMetricId(apiKey);
   if (!conversionMetricId) {
-    console.error("Could not fetch Klaviyo conversion metric ID for", apiKey.slice(0, 8));
-    const empty: KlaviyoMetrics = {
-      campaign_open_rate: null, campaign_click_rate: null,
-      campaign_bounce_rate: null, campaign_unsub_rate: null, campaign_spam_rate: null,
-      campaign_emails_sent: null,
-      flow_open_rate: null, flow_click_rate: null,
-      flow_bounce_rate: null, flow_unsub_rate: null, flow_spam_rate: null,
-      flow_emails_sent: null,
-    };
-    return { current: empty, previous: empty, currentDate: current.end, previousDate: previous.end };
+    // Throw rather than saving blanks over the existing figures
+    throw new Error("Could not fetch Klaviyo metrics list (check the API key)");
   }
 
   console.log(`Fetching current window: ${current.start} – ${current.end}`);

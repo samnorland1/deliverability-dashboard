@@ -16,6 +16,29 @@ export async function GET(req: NextRequest) {
   const days = parsePeriod(req.nextUrl.searchParams.get("days"));
   const supabase = createServiceClient();
 
+  // ?postmaster=1 syncs Postmaster only
+  if (req.nextUrl.searchParams.get("postmaster") === "1") {
+    try {
+      return NextResponse.json({ postmaster: await syncPostmaster(supabase) });
+    } catch (err) {
+      return NextResponse.json({ error: err instanceof Error ? err.message : "Unknown error" }, { status: 500 });
+    }
+  }
+
+  // ?client=<id> syncs one account, so the browser can sync account by account
+  // instead of holding one request open for several minutes
+  const clientId = req.nextUrl.searchParams.get("client");
+  if (clientId) {
+    const { data: one, error } = await supabase.from("clients").select("id, name, api_key").eq("id", clientId).single();
+    if (error || !one) return NextResponse.json({ error: error?.message ?? "Client not found" }, { status: 404 });
+    try {
+      await syncClientPeriod(supabase, one, days);
+      return NextResponse.json({ name: one.name, status: "ok" });
+    } catch (err) {
+      return NextResponse.json({ name: one.name, error: err instanceof Error ? err.message : "Unknown error" }, { status: 502 });
+    }
+  }
+
   const { data: clients, error: clientsError } = await supabase
     .from("clients")
     .select("id, name, api_key");

@@ -718,6 +718,8 @@ export default function DashboardPage() {
   const [order, setOrder] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<string | null>(null);
+  const [chatInset, setChatInset] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [lastSync, setLastSync] = useState<Date | null>(null);
   const [isDemo, setIsDemo] = useState(false);
@@ -748,14 +750,15 @@ export default function DashboardPage() {
   const load = useCallback(async () => {
     if (days == null) return; // wait for the saved period so we don't load 30 days first
     try {
-      const res = await fetch(`/api/dashboard?days=${days}`);
+      const res = await fetchRetry(`/api/dashboard?days=${days}`);
       if (!res.ok) throw new Error("Failed to load");
       const data: ClientWithMetrics[] = await res.json();
+      setError(null);
       setClients(data);
       setIsDemo(data.length > 0 && data[0].id.startsWith("demo-"));
       setLastSync(new Date());
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Error");
+      setError(e instanceof Error && e.message !== "Failed to fetch" ? e.message : "Couldn't reach the server. Check your connection and refresh.");
     } finally {
       setLoading(false);
     }
@@ -827,21 +830,43 @@ export default function DashboardPage() {
     }
   }
 
+  // GET with up to 2 retries on network drops ("Failed to fetch")
+  async function fetchRetry(url: string): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await fetch(url);
+      } catch (e) {
+        if (attempt >= 2) throw e;
+        await new Promise(r => setTimeout(r, 1500 * (attempt + 1)));
+      }
+    }
+  }
+
+  // Syncs one account per request so no single request runs for minutes
   async function handleSync() {
     setSyncing(true);
     setError(null);
+    const accounts = clients.filter(c => !c.id.startsWith("demo-"));
+    const failed: string[] = [];
     try {
-      const res = await fetch(`/api/sync?days=${period}`);
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        setError(d.error ?? "Sync failed");
-      } else {
-        await load();
+      for (let i = 0; i < accounts.length; i++) {
+        const c = accounts[i];
+        setSyncProgress(`${i + 1}/${accounts.length}`);
+        try {
+          const res = await fetchRetry(`/api/sync?days=${period}&client=${encodeURIComponent(c.id)}`);
+          if (res.status === 401) { window.location.href = "/login"; return; }
+          if (!res.ok) failed.push(c.name);
+        } catch {
+          failed.push(c.name);
+        }
       }
-    } catch {
-      setError("Sync failed");
+      setSyncProgress("Postmaster");
+      await fetchRetry(`/api/sync?postmaster=1`).catch(() => null);
+      await load();
+      if (failed.length) setError(`Sync failed for: ${failed.join(", ")}. Press Sync Now to try again.`);
     } finally {
       setSyncing(false);
+      setSyncProgress(null);
     }
   }
 
@@ -865,8 +890,9 @@ export default function DashboardPage() {
   const period = days ?? 30;
 
   return (
-    <div style={{ minHeight: "100vh", background: tok["--bg"], color: tok["--text-primary"], fontFamily: "var(--font-ui)", ...Object.fromEntries(Object.entries(tok).map(([k, v]) => [k, v])) }}>
+    <div style={{ minHeight: "100vh", paddingRight: `${chatInset}px`, transition: "padding-right 0.2s ease", background: tok["--bg"], color: tok["--text-primary"], fontFamily: "var(--font-ui)", ...Object.fromEntries(Object.entries(tok).map(([k, v]) => [k, v])) }}>
       <style>{`
+        .dd-chat-resize:hover, .dd-chat-resize:active { background: ${tok["--accent"]}55; }
         @media (max-width: 640px) {
           .dd-search { display: none !important; }
           .dd-stats { display: none !important; }
@@ -945,7 +971,7 @@ export default function DashboardPage() {
 
             {!isDemo && (
               <button onClick={handleSync} disabled={syncing} style={{ padding: "6px 14px", borderRadius: "7px", background: syncing ? tok["--surface"] : tok["--accent"], border: `1px solid ${syncing ? tok["--card-border"] : "transparent"}`, color: syncing ? tok["--text-secondary"] : "white", fontSize: "13px", fontWeight: 600, cursor: syncing ? "not-allowed" : "pointer", transition: "all 0.15s", flexShrink: 0 }}>
-                {syncing ? "Syncing…" : "Sync Now"}
+                {syncing ? `Syncing ${syncProgress ?? ""}…` : "Sync Now"}
               </button>
             )}
 
@@ -1121,7 +1147,7 @@ export default function DashboardPage() {
         )}
       </main>
 
-      {!isDemo && <ChatPanel tok={tok} days={period} />}
+      {!isDemo && <ChatPanel tok={tok} days={period} onInsetChange={setChatInset} />}
     </div>
   );
 }
