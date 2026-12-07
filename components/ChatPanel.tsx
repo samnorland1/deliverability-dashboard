@@ -14,8 +14,9 @@ type Msg = { role: "user" | "assistant"; content: string; attachments?: Attachme
 const STORAGE_KEY = "dd-chat";
 const OPEN_KEY = "dd-chat-open";
 const WIDTH_KEY = "dd-chat-width";
+const FULL_KEY = "dd-chat-full";
 const MIN_W = 360;
-const MAX_W = 760;
+const MAX_W = 1100;
 const DEFAULT_W = 440;
 const DOCK_BREAKPOINT = 1000; // below this the panel overlays instead of pushing the cards
 const MAX_PAYLOAD = 4_000_000; // Vercel caps request bodies at 4.5 MB
@@ -140,8 +141,8 @@ function Markdown({ text, tok }: { text: string; tok: Record<string, string> }) 
     const b = line.match(/^\s*[-*]\s+(.*)/);
     const n = line.match(/^\s*(\d+)\.\s+(.*)/);
     if (h) out.push(<div key={i} style={{ fontWeight: 700, margin: "10px 0 4px" }}>{inline(h[1])}</div>);
-    else if (b) out.push(<div key={i} style={{ display: "flex", gap: "6px", paddingLeft: "4px" }}><span>•</span><span>{inline(b[1])}</span></div>);
-    else if (n) out.push(<div key={i} style={{ display: "flex", gap: "6px", paddingLeft: "4px" }}><span>{n[1]}.</span><span>{inline(n[2])}</span></div>);
+    else if (b) out.push(<div key={i} style={{ display: "flex", gap: "6px", paddingLeft: "4px" }}><span style={{ flexShrink: 0 }}>•</span><span>{inline(b[1])}</span></div>);
+    else if (n) out.push(<div key={i} style={{ display: "flex", gap: "6px", paddingLeft: "4px" }}><span style={{ flexShrink: 0 }}>{n[1]}.</span><span>{inline(n[2])}</span></div>);
     else if (line.trim() === "") out.push(<div key={i} style={{ height: "6px" }} />);
     else out.push(<div key={i}>{inline(line)}</div>);
     i++;
@@ -182,6 +183,7 @@ export default function ChatPanel({ tok, days, onInsetChange }: { tok: Record<st
   const [open, setOpen] = useState(false);
   const [width, setWidth] = useState(DEFAULT_W);
   const [docked, setDocked] = useState(true);
+  const [full, setFull] = useState(false);
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [pending, setPending] = useState<Attachment[]>([]);
@@ -199,6 +201,7 @@ export default function ChatPanel({ tok, days, onInsetChange }: { tok: Record<st
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) setMessages(JSON.parse(saved));
       if (localStorage.getItem(OPEN_KEY) === "1") setOpen(true);
+      if (localStorage.getItem(FULL_KEY) === "1") setFull(true);
       const w = Number(localStorage.getItem(WIDTH_KEY));
       if (w >= MIN_W && w <= MAX_W) setWidth(w);
     } catch { /* storage unavailable */ }
@@ -213,8 +216,20 @@ export default function ChatPanel({ tok, days, onInsetChange }: { tok: Record<st
   }, []);
 
   useEffect(() => {
-    onInsetChange?.(open && docked ? width : 0);
-  }, [open, docked, width, onInsetChange]);
+    onInsetChange?.(open && docked && !full ? width : 0);
+  }, [open, docked, full, width, onInsetChange]);
+
+  useEffect(() => {
+    try { localStorage.setItem(FULL_KEY, full ? "1" : "0"); } catch { /* ignore */ }
+  }, [full]);
+
+  // Esc leaves full screen
+  useEffect(() => {
+    if (!open || !full) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFull(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, full]);
 
   useEffect(() => {
     try { localStorage.setItem(OPEN_KEY, open ? "1" : "0"); } catch { /* ignore */ }
@@ -340,6 +355,8 @@ export default function ChatPanel({ tok, days, onInsetChange }: { tok: Record<st
 
   const border = `1px solid ${tok["--card-border"]}`;
   const canSend = !!input.trim() || pending.length > 0;
+  const col: React.CSSProperties = full ? { width: "100%", maxWidth: "920px", margin: "0 auto" } : {};
+  const bodySize = full ? "15px" : "13.5px";
   const iconBtn: React.CSSProperties = { width: "30px", height: "30px", display: "flex", alignItems: "center", justifyContent: "center", borderRadius: "7px", background: "transparent", border, color: tok["--text-secondary"], cursor: "pointer", flexShrink: 0 };
 
   return (
@@ -358,9 +375,9 @@ export default function ChatPanel({ tok, days, onInsetChange }: { tok: Record<st
           onDragOver={e => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragOver(true); } }}
           onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false); }}
           onDrop={e => { if (e.dataTransfer.files.length) { e.preventDefault(); setDragOver(false); addFiles(e.dataTransfer.files); } }}
-          style={{ position: "fixed", top: 0, right: 0, bottom: 0, width: docked ? `${width}px` : "min(460px, 100vw)", zIndex: 70, background: tok["--surface"], borderLeft: border, display: "flex", flexDirection: "column", boxShadow: docked ? "none" : "-8px 0 30px rgba(0,0,0,0.35)" }}
+          style={{ position: "fixed", top: 0, right: 0, bottom: 0, width: full ? "100vw" : docked ? `${width}px` : "min(460px, 100vw)", zIndex: 70, background: tok["--surface"], borderLeft: full ? "none" : border, display: "flex", flexDirection: "column", boxShadow: docked || full ? "none" : "-8px 0 30px rgba(0,0,0,0.35)" }}
         >
-          {docked && (
+          {docked && !full && (
             <div
               onPointerDown={startResize}
               onDoubleClick={() => { setWidth(DEFAULT_W); try { localStorage.setItem(WIDTH_KEY, String(DEFAULT_W)); } catch { /* ignore */ } }}
@@ -384,12 +401,18 @@ export default function ChatPanel({ tok, days, onInsetChange }: { tok: Record<st
             {messages.length > 0 && (
               <button onClick={() => { abortRef.current?.abort(); setMessages([]); setPending([]); setFileError(null); }} style={{ padding: "5px 10px", borderRadius: "7px", background: "transparent", border, color: tok["--text-secondary"], fontSize: "12px", cursor: "pointer" }}>New chat</button>
             )}
-            <button onClick={() => setOpen(false)} aria-label="Close" style={iconBtn}>
+            <button onClick={() => setFull(f => !f)} aria-label={full ? "Exit full screen" : "Full screen"} title={full ? "Exit full screen (Esc)" : "Full screen"} style={iconBtn}>
+              {full
+                ? <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 3v6H3M15 3v6h6M9 21v-6H3M15 21v-6h6" /></svg>
+                : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6" /></svg>}
+            </button>
+            <button onClick={() => { setOpen(false); setFull(false); }} aria-label="Close" style={iconBtn}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
             </button>
           </div>
 
-          <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", padding: "16px", display: "flex", flexDirection: "column", gap: "14px" }}>
+          <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", padding: full ? "28px 24px" : "16px" }}>
+            <div style={{ ...col, display: "flex", flexDirection: "column", gap: full ? "20px" : "14px" }}>
             {messages.length === 0 && (
               <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                 <div style={{ fontSize: "13px", color: tok["--text-secondary"], marginBottom: "4px", lineHeight: 1.5 }}>Ask about any account, compare clients, or plan next steps. Attach screenshots, PDFs or CSV exports and I&apos;ll read them alongside the dashboard data.</div>
@@ -407,18 +430,20 @@ export default function ChatPanel({ tok, days, onInsetChange }: { tok: Record<st
                     </div>
                   )}
                   {m.content && (
-                    <div style={{ padding: "9px 12px", borderRadius: "12px 12px 4px 12px", background: tok["--accent-dim"], border: `1px solid ${tok["--accent"]}33`, fontSize: "13.5px", lineHeight: 1.55, color: tok["--text-primary"], wordBreak: "break-word", whiteSpace: "pre-wrap" }}>{m.content}</div>
+                    <div style={{ padding: "9px 12px", borderRadius: "12px 12px 4px 12px", background: tok["--accent-dim"], border: `1px solid ${tok["--accent"]}33`, fontSize: bodySize, lineHeight: 1.55, color: tok["--text-primary"], wordBreak: "break-word", whiteSpace: "pre-wrap" }}>{m.content}</div>
                   )}
                 </div>
               ) : (
-                <div key={i} style={{ fontSize: "13.5px", lineHeight: 1.6, color: tok["--text-primary"], wordBreak: "break-word" }}>
+                <div key={i} style={{ fontSize: bodySize, lineHeight: 1.65, color: tok["--text-primary"], wordBreak: "break-word" }}>
                   {m.content ? <Markdown text={m.content} tok={tok} /> : <span style={{ color: tok["--text-dim"] }}>Thinking…</span>}
                 </div>
               )
             ))}
+            </div>
           </div>
 
-          <form onSubmit={e => { e.preventDefault(); send(input); }} style={{ padding: "10px 14px 14px", borderTop: border, flexShrink: 0 }}>
+          <form onSubmit={e => { e.preventDefault(); send(input); }} style={{ padding: full ? "12px 24px 20px" : "10px 14px 14px", borderTop: border, flexShrink: 0 }}>
+            <div style={col}>
             {fileError && <div style={{ fontSize: "12px", color: tok["--negative"] ?? "#ef4444", marginBottom: "8px", lineHeight: 1.4 }}>{fileError}</div>}
             <div style={{ borderRadius: "12px", background: tok["--card"], border, padding: "8px", display: "flex", flexDirection: "column", gap: "8px" }}>
               {pending.length > 0 && (
@@ -451,6 +476,7 @@ export default function ChatPanel({ tok, days, onInsetChange }: { tok: Record<st
                   <button type="submit" disabled={!canSend} style={{ padding: "6px 16px", borderRadius: "8px", background: tok["--accent"], border: "none", color: "#fff", fontSize: "13px", fontWeight: 600, cursor: canSend ? "pointer" : "default", opacity: canSend ? 1 : 0.45 }}>Send</button>
                 )}
               </div>
+            </div>
             </div>
           </form>
         </aside>
