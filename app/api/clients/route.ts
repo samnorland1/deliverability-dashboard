@@ -61,7 +61,7 @@ export async function PATCH(req: NextRequest) {
   }
 
   // Only update the fields that were sent
-  const update: Record<string, string | null> = {};
+  const update: Record<string, string | boolean | null> = {};
   if ("sending_domain" in body) update.sending_domain = body.sending_domain?.trim() || null;
   if ("last_audit_at" in body) {
     const v = body.last_audit_at;
@@ -69,6 +69,12 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "last_audit_at must be a date or null" }, { status: 400 });
     }
     update.last_audit_at = v;
+  }
+  if ("priority" in body) {
+    if (typeof body.priority !== "boolean") {
+      return NextResponse.json({ error: "priority must be true or false" }, { status: 400 });
+    }
+    update.priority = body.priority;
   }
   if (Object.keys(update).length === 0) {
     return NextResponse.json({ error: "Nothing to update" }, { status: 400 });
@@ -81,7 +87,11 @@ export async function PATCH(req: NextRequest) {
     .eq("id", id);
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    const missing = "priority" in update && /priority/.test(error.message);
+    return NextResponse.json(
+      { error: missing ? "The priority column isn't in the database yet. Run sql/2026-12-08-add-priority.sql in the Supabase SQL editor." : error.message },
+      { status: 500 }
+    );
   }
 
   return NextResponse.json({ ok: true });

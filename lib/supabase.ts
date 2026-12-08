@@ -8,6 +8,7 @@ export type Client = {
   sending_domain: string | null;
   created_at: string;
   last_audit_at?: string | null;
+  priority?: boolean;
 };
 
 export type MetricsSnapshot = {

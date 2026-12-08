@@ -356,7 +356,7 @@ function MetricRow({ def, current, previous, labelSize, valueSize }: {
 
 // ─── Priorities Panel ─────────────────────────────────────────────────────────
 
-type Priority = { clientName: string; label: string; value: string; severity: number; color: string };
+type Priority = { clientName: string; label: string; value: string; severity: number; color: string; vip: boolean };
 
 const SEVERITY: Partial<Record<keyof MetricsSnapshot, number>> = {
   campaign_spam_rate: 1, flow_spam_rate: 1,
@@ -390,16 +390,17 @@ function buildPriorities(clients: ClientWithMetrics[]): Priority[] {
         label: METRIC_LABEL[def.key] ?? def.label,
         value: fmt(val),
         severity: sev,
+        vip: !!client.priority,
         color: sev <= 1 ? "var(--negative)" : sev <= 3 ? "#f97316" : "var(--warning)",
       });
     }
     // Postmaster domain rep
     if (client.postmaster?.domain_reputation === "BAD" || client.postmaster?.domain_reputation === "LOW") {
-      items.push({ clientName: client.name, label: "Domain Reputation", value: repLabel(client.postmaster.domain_reputation), severity: 0, color: "var(--negative)" });
+      items.push({ clientName: client.name, label: "Domain Reputation", value: repLabel(client.postmaster.domain_reputation), severity: 0, color: "var(--negative)", vip: !!client.priority });
     }
   }
 
-  return items.sort((a, b) => a.severity - b.severity);
+  return items.sort((a, b) => Number(b.vip) - Number(a.vip) || a.severity - b.severity);
 }
 
 function PrioritiesPanel({ clients, tok }: { clients: ClientWithMetrics[]; tok: Record<string, string> }) {
@@ -450,6 +451,7 @@ function PrioritiesPanel({ clients, tok }: { clients: ClientWithMetrics[]; tok: 
                     color: tok["--text-primary"], borderRight: `1px solid ${tok["--card-border"]}`,
                     display: "flex", alignItems: "center",
                   }}>
+                    {byClient[clientName][0].vip && <span title="Priority client" style={{ color: "var(--warning)", marginRight: "5px" }}>★</span>}
                     {clientName}
                   </div>
                   <div style={{ padding: "8px 12px", display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
@@ -561,11 +563,39 @@ function AuditCheck({ lastAuditAt, onToggle }: { lastAuditAt: string | null | un
   );
 }
 
+// ─── Priority star ────────────────────────────────────────────────────────────
+// Clients on higher plans. Shown first on the dashboard and focused on by Ask AI.
+
+function PriorityStar({ on, onToggle }: { on: boolean; onToggle: (next: boolean) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      onClick={async e => { e.stopPropagation(); setBusy(true); try { await onToggle(!on); } finally { setBusy(false); } }}
+      onMouseDown={e => e.stopPropagation()}
+      disabled={busy}
+      aria-pressed={on}
+      title={on ? "Priority client (higher plan). Shown first, and Ask AI focuses on it. Click to remove." : "Mark as a priority client (higher plan)"}
+      style={{
+        display: "inline-flex", alignItems: "center", gap: "4px", marginTop: "6px", marginRight: "6px",
+        padding: "2px 8px", borderRadius: "999px", fontSize: "11px", fontWeight: on ? 600 : 500, lineHeight: 1.6,
+        cursor: busy ? "default" : "pointer", opacity: busy ? 0.6 : 1,
+        color: on ? "var(--warning)" : "var(--text-dim)",
+        background: on ? "var(--warning-dim)" : "transparent",
+        border: `1px solid ${on ? "var(--warning)" : "var(--card-border)"}`,
+      }}
+    >
+      <span aria-hidden style={{ fontSize: "12px", lineHeight: 1 }}>{on ? "★" : "☆"}</span>
+      {on ? "Priority" : "Priority?"}
+    </button>
+  );
+}
+
 // ─── ClientCard ───────────────────────────────────────────────────────────────
 
-function ClientCard({ client, index, zoom, days, isDemo, isDragging, isOver, onDragStart, onDragEnter, onDragEnd, onAuditToggle }: {
+function ClientCard({ client, index, zoom, days, isDemo, isDragging, isOver, onDragStart, onDragEnter, onDragEnd, onAuditToggle, onPriorityToggle }: {
   client: ClientWithMetrics; index: number; zoom: Zoom; days: PeriodDays; isDemo: boolean;
   onAuditToggle: (checked: boolean) => Promise<void>;
+  onPriorityToggle: (next: boolean) => Promise<void>;
   isDragging: boolean; isOver: boolean;
   onDragStart: () => void; onDragEnter: () => void; onDragEnd: () => void;
 }) {
@@ -585,7 +615,7 @@ function ClientCard({ client, index, zoom, days, isDemo, isDragging, isOver, onD
       onDragOver={e => e.preventDefault()}
       style={{
         background: "var(--card)",
-        border: `1px solid ${isOver ? "var(--accent)" : "var(--card-border)"}`,
+        border: `1px solid ${isOver ? "var(--accent)" : client.priority ? "var(--warning)" : "var(--card-border)"}`,
         borderTop: `3px solid ${score == null ? "var(--card-border)" : scoreColor(score)}`,
         borderRadius: "12px",
         opacity: isDragging ? 0.4 : 1,
@@ -617,7 +647,12 @@ function ClientCard({ client, index, zoom, days, isDemo, isDragging, isOver, onD
                 })()}
               </div>
             )}
-            {!isDemo && <AuditCheck lastAuditAt={client.last_audit_at} onToggle={onAuditToggle} />}
+            {!isDemo && (
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center" }}>
+                <PriorityStar on={!!client.priority} onToggle={onPriorityToggle} />
+                <AuditCheck lastAuditAt={client.last_audit_at} onToggle={onAuditToggle} />
+              </div>
+            )}
           </div>
         </div>
 
@@ -767,7 +802,9 @@ export default function DashboardPage() {
   useEffect(() => { load(); }, [load]);
 
   // Sorted + filtered clients
-  const sortedClients = (() => {
+  const byPriority = (list: ClientWithMetrics[]) =>
+    [...list].sort((a, b) => Number(!!b.priority) - Number(!!a.priority)); // stable: keeps each group's order
+  const sortedClients = byPriority((() => {
     if (sortBy === "score") {
       return [...clients].sort((a, b) => {
         const scoreA = a.current ? calcScore(a.current) : -1;
@@ -786,7 +823,7 @@ export default function DashboardPage() {
           return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
         })
       : clients;
-  })();
+  })());
 
   const filtered = search.trim()
     ? sortedClients.filter(c => c.name.toLowerCase().includes(search.toLowerCase()))
@@ -811,6 +848,21 @@ export default function DashboardPage() {
   function setSortBySave(s: SortBy) {
     setSortBy(s);
     localStorage.setItem("dd-sortby", s);
+  }
+
+  async function handlePriorityToggle(id: string, next: boolean) {
+    setClients(cs => cs.map(c => c.id === id ? { ...c, priority: next } : c));
+    try {
+      const res = await fetch("/api/clients", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, priority: next }),
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? "Failed to save priority");
+    } catch (e) {
+      setClients(cs => cs.map(c => c.id === id ? { ...c, priority: !next } : c));
+      setError(e instanceof Error ? e.message : "Failed to save priority");
+    }
   }
 
   async function handleAuditToggle(id: string, checked: boolean) {
@@ -846,7 +898,7 @@ export default function DashboardPage() {
   async function handleSync() {
     setSyncing(true);
     setError(null);
-    const accounts = clients.filter(c => !c.id.startsWith("demo-"));
+    const accounts = clients.filter(c => !c.id.startsWith("demo-")).sort((a, b) => Number(!!b.priority) - Number(!!a.priority));
     const failed: string[] = [];
     try {
       for (let i = 0; i < accounts.length; i++) {
@@ -1141,6 +1193,7 @@ export default function DashboardPage() {
                 onDragEnter={() => handleDragEnter(i)}
                 onDragEnd={handleDragEnd}
                 onAuditToggle={checked => handleAuditToggle(c.id, checked)}
+                onPriorityToggle={next => handlePriorityToggle(c.id, next)}
               />
             ))}
           </div>

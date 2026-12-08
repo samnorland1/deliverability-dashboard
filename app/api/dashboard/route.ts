@@ -42,6 +42,13 @@ export async function GET(req: NextRequest) {
     auditById[a.id] = a.last_audit_at;
   }
 
+  // Priority flags also live in their own query, for the same reason
+  const priorityById: Record<string, boolean> = {};
+  const { data: prios } = await supabase.from("clients").select("id, priority");
+  for (const p of (prios ?? []) as { id: string; priority: boolean | null }[]) {
+    priorityById[p.id] = !!p.priority;
+  }
+
   // Fetch the 2 most recent snapshots for each client
   const { data: snapshots, error: snapshotsError } = await supabase
     .from("metrics_snapshots")
@@ -114,6 +121,7 @@ export async function GET(req: NextRequest) {
     return {
       ...client,
       last_audit_at: auditById[client.id] ?? null,
+      priority: priorityById[client.id] ?? false,
       current: clientSnapshots[0] ?? null,
       previous: clientSnapshots[1] ?? null,
       postmaster: client.sending_domain ? (postmasterByDomain[client.sending_domain] ?? null) : null,

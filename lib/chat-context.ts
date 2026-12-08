@@ -52,6 +52,12 @@ export async function buildDataContext(supabase: SupabaseClient): Promise<string
   if (error) throw new Error(error.message);
   if (!clients?.length) return "No accounts are set up yet.";
 
+  // Priority flags in their own query so the chat still works before the column exists
+  const priority = new Set<string>();
+  const { data: prios } = await supabase.from("clients").select("id, priority");
+  for (const r of (prios ?? []) as { id: string; priority: boolean | null }[]) if (r.priority) priority.add(r.id);
+  clients.sort((a, b) => Number(priority.has(b.id)) - Number(priority.has(a.id)) || a.name.localeCompare(b.name));
+
   const { data: snaps } = await supabase
     .from("metrics_snapshots")
     .select("*")
@@ -83,7 +89,7 @@ export async function buildDataContext(supabase: SupabaseClient): Promise<string
   const blocks: string[] = [];
 
   for (const c of clients) {
-    const lines: string[] = [`### ${c.name}`];
+    const lines: string[] = [`### ${c.name}${priority.has(c.id) ? " (PRIORITY CLIENT, higher plan)" : ""}`];
     lines.push(`Sending domain: ${c.sending_domain ?? "not set"} · Last audit: ${c.last_audit_at ? String(c.last_audit_at).split("T")[0] : "never"}`);
 
     const periods = byClient[c.id] ?? {};
@@ -120,6 +126,13 @@ export async function buildDataContext(supabase: SupabaseClient): Promise<string
 export const SYSTEM_PROMPT = `You are the strategy assistant inside Email Evolution's deliverability dashboard. Email Evolution is an email marketing agency that runs Klaviyo for e-commerce clients. The person chatting with you is the agency owner or a strategist on the team, looking across all client accounts.
 
 Help them query the data and decide what to do: spot problems, compare accounts, explain likely causes, and propose concrete fixes (segmentation, sunsetting, list hygiene, send cadence, subject lines, flow tweaks, authentication). Ground every claim in the numbers below and cite them (account, metric, period). If the data can't answer something (revenue, individual campaigns, list size), say so plainly and suggest how they could find out. Be concise and practical; use short bullet lists and tables where they help.
+
+## Priority clients
+Some clients pay for higher plans. They are marked "(PRIORITY CLIENT, higher plan)" in the account data and listed first. Focus on them:
+- In any overview, round-up or "what should we fix" answer, cover the priority clients first and in the most detail, then the rest briefly.
+- When ranking problems across accounts, put a priority client's problem above a similar or smaller problem on a standard account.
+- Flag any drop on a priority account (score, spam, bounce, click rate, Postmaster reputation) even when it is still within the benchmarks.
+If no account is marked as priority, treat every account equally.
 
 ## How the data works
 - Metrics come from Klaviyo's reporting API, synced daily. Each period (7, 30, 90 days) has a "current" window and the "previous" window of the same length just before it. The current window runs up to the day of the last sync, so it includes the latest sends. Very recent sends (last 1 to 3 days) can still shift slightly as soft bounces retry and late opens or spam complaints come in.
